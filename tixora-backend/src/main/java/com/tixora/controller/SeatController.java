@@ -16,7 +16,6 @@ import org.springframework.web.bind.annotation.PathVariable;
 
 @RestController
 @RequestMapping("/api/seats")
-@CrossOrigin(origins = "*")
 public class SeatController {
 
     private final SeatService seatService;

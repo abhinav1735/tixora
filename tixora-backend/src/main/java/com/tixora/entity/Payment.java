@@ -62,6 +62,11 @@ public class Payment {
     @Column(name = "refund_failure_reason", length = 500)
     private String refundFailureReason;
 
+    // True once a captured payment has been processed by customer cancellation.
+    // Prevents expiry/late-verification logic from issuing an unintended full refund.
+    @Column(name = "cancellation_processed", nullable = false)
+    private boolean cancellationProcessed = false;
+
     @Column(name = "refund_initiated_at")
     private LocalDateTime refundInitiatedAt;
 
@@ -111,6 +116,8 @@ public class Payment {
     public void setAmount(BigDecimal amount) { this.amount = amount; }
     public BigDecimal getRefundAmount() { return refundAmount; }
     public void setRefundAmount(BigDecimal refundAmount) { this.refundAmount = refundAmount; }
+    public boolean isCancellationProcessed() { return cancellationProcessed; }
+    public void setCancellationProcessed(boolean value) { this.cancellationProcessed = value; }
     public String getRefundFailureReason() { return refundFailureReason; }
     public void setRefundFailureReason(String value) { this.refundFailureReason = value; }
     public LocalDateTime getRefundInitiatedAt() { return refundInitiatedAt; }

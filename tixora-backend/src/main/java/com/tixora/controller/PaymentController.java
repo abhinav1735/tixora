@@ -11,6 +11,7 @@ import com.tixora.dto.payment.FailedPaymentRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -25,11 +26,13 @@ public class PaymentController {
 
     @PostMapping("/create-order")
     public ResponseEntity<CreatePaymentResponse> createPaymentOrder(
-            @Valid @RequestBody CreatePaymentRequest request
+            @Valid @RequestBody CreatePaymentRequest request,
+            Authentication authentication
     ) {
         CreatePaymentResponse response =
                 paymentService.createPaymentOrder(
-                        request.bookingReference()
+                        request.bookingReference(),
+                        authentication.getName()
                 );
 
         return ResponseEntity
@@ -39,20 +42,28 @@ public class PaymentController {
 
     @PostMapping("/verify")
     public ResponseEntity<VerifyPaymentResponse> verifyPayment(
-            @Valid @RequestBody VerifyPaymentRequest request
+            @Valid @RequestBody VerifyPaymentRequest request,
+            Authentication authentication
     ) {
         VerifyPaymentResponse response =
-                paymentService.verifyPayment(request);
+                paymentService.verifyPayment(
+                        request,
+                        authentication.getName()
+                );
 
         return ResponseEntity.ok(response);
     }
 
     @PostMapping("/failure")
     public ResponseEntity<VerifyPaymentResponse> handleFailedPayment(
-            @Valid @RequestBody FailedPaymentRequest request) {
+            @Valid @RequestBody FailedPaymentRequest request,
+            Authentication authentication) {
 
         VerifyPaymentResponse response =
-                paymentService.handleFailedPayment(request);
+                paymentService.handleFailedPayment(
+                        request,
+                        authentication.getName()
+                );
 
         return ResponseEntity.ok(response);
     }

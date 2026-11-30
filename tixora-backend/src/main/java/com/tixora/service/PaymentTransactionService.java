@@ -23,6 +23,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.util.Locale;
 import java.util.UUID;
 
 @Service
@@ -47,13 +48,63 @@ public class PaymentTransactionService {
         this.razorpayProperties = razorpayProperties;
     }
 
+    /**
+     * Ensures that a payment operation is performed only by the customer who
+     * owns the booking. Historical bookings without a linked user are not
+     * eligible for customer payment operations.
+     */
+    @Transactional(readOnly = true)
+    public void assertBookingOwnership(
+            String bookingReference,
+            String authenticatedCustomerEmail
+    ) {
+        if (authenticatedCustomerEmail == null
+                || authenticatedCustomerEmail.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Customer authentication is required"
+            );
+        }
+
+        Booking booking = bookingRepository
+                .findByBookingReference(bookingReference)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Booking not found"
+                ));
+
+        assertBookingOwnership(booking, authenticatedCustomerEmail);
+    }
+
+    private void assertBookingOwnership(
+            Booking booking,
+            String authenticatedCustomerEmail
+    ) {
+        if (booking.getCustomer() == null
+                || booking.getCustomer().getEmail() == null
+                || !booking.getCustomer().getEmail().equalsIgnoreCase(
+                        authenticatedCustomerEmail.trim()
+                )) {
+            // Use 404 to avoid revealing whether another customer's booking exists.
+            throw new ResponseStatusException(
+                    HttpStatus.NOT_FOUND,
+                    "Booking not found"
+            );
+        }
+    }
+
     @Transactional
-    public PaymentOrderContext prepareOrderCreation(String bookingReference) {
+    public PaymentOrderContext prepareOrderCreation(
+            String bookingReference,
+            String authenticatedCustomerEmail
+    ) {
 
         Booking booking = bookingRepository
                 .findByBookingReferenceForUpdate(bookingReference)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Booking not found"));
+
+        assertBookingOwnership(booking, authenticatedCustomerEmail);
 
         if (booking.getStatus() != BookingStatus.PENDING) {
             throw new ResponseStatusException(
@@ -299,6 +350,142 @@ public class PaymentTransactionService {
         );
     }
 
+
+    /**
+     * Cancels a customer's booking and prepares its cancellation refund.
+     * Lock order is payment -> booking, matching captured-webhook processing.
+     * The caller submits any gateway refund only after this transaction commits.
+     */
+    @Transactional
+    public CancellationContext prepareCustomerCancellation(
+            String bookingReference,
+            String authenticatedEmail
+    ) {
+        if (bookingReference == null || bookingReference.isBlank()
+                || authenticatedEmail == null || authenticatedEmail.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "Booking reference and authentication are required");
+        }
+
+        Booking initial = bookingRepository.findByBookingReference(bookingReference.trim())
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Booking not found"));
+
+        // Lock the latest payment first, if one exists, to match webhook lock ordering.
+        Payment latest = paymentRepository
+                .findFirstByBookingIdOrderByCreatedAtDesc(initial.getId())
+                .orElse(null);
+        Payment payment = latest == null ? null
+                : paymentRepository.findByIdForUpdate(latest.getId())
+                    .orElseThrow(() -> new ResponseStatusException(
+                            HttpStatus.CONFLICT, "Payment changed during cancellation"));
+
+        Booking booking = bookingRepository
+                .findByBookingReferenceForUpdate(bookingReference.trim())
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Booking not found"));
+
+        if (booking.getCustomer() == null
+                || !booking.getCustomer().getEmail().equalsIgnoreCase(
+                        authenticatedEmail.trim().toLowerCase(Locale.ROOT))) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN, "You are not authorized to cancel this booking");
+        }
+
+        if (booking.getStatus() != BookingStatus.PENDING
+                && booking.getStatus() != BookingStatus.CONFIRMED) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Only pending or confirmed bookings can be cancelled");
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime showStart = booking.getShow().getStartAt();
+        LocalDateTime showEnd = booking.getShow().getEndAt();
+
+        if (showEnd != null && !now.isBefore(showEnd)) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "A booking cannot be cancelled after the show has ended");
+        }
+
+        Integer thresholdHours = booking.getCancellationThresholdHoursSnapshot();
+        BigDecimal beforePercent = booking.getCancellationPercentageBeforeThresholdSnapshot();
+        BigDecimal withinPercent = booking.getCancellationPercentageWithinThresholdSnapshot();
+        Boolean allowAfterStart = booking.getCancellationAllowedAfterShowStartsSnapshot();
+
+        if (thresholdHours == null || thresholdHours < 0
+                || beforePercent == null || withinPercent == null
+                || allowAfterStart == null
+                || beforePercent.signum() < 0 || beforePercent.compareTo(BigDecimal.valueOf(100)) > 0
+                || withinPercent.signum() < 0 || withinPercent.compareTo(BigDecimal.valueOf(100)) > 0) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Cancellation policy is unavailable for this booking. Please contact support");
+        }
+
+        boolean showStarted = !now.isBefore(showStart);
+        if (showStarted && !allowAfterStart) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Cancellation is not allowed after the show starts");
+        }
+
+        BigDecimal chargePercent;
+        if (showStarted || !now.isBefore(showStart.minusHours(thresholdHours))) {
+            chargePercent = withinPercent;
+        } else {
+            chargePercent = beforePercent;
+        }
+
+        BigDecimal total = booking.getTotalAmount().setScale(2, RoundingMode.HALF_UP);
+        BigDecimal charge = total.multiply(chargePercent)
+                .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+        BigDecimal refund = total.subtract(charge).setScale(2, RoundingMode.HALF_UP);
+
+        if (payment != null && !payment.getBooking().getId().equals(booking.getId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Payment does not belong to this booking");
+        }
+
+        if (payment != null && (payment.getStatus() == PaymentStatus.REFUND_PENDING
+                || payment.getStatus() == PaymentStatus.REFUNDED
+                || payment.getStatus() == PaymentStatus.REFUND_FAILED)) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "A refund is already in progress or has been processed");
+        }
+
+        booking.setStatus(BookingStatus.CANCELLED);
+        booking.setExpiresAt(null);
+        seatReservationRepository.deleteByBookingId(booking.getId());
+
+        boolean callGateway = false;
+        if (payment != null && payment.getStatus() == PaymentStatus.CAPTURED) {
+            payment.setCancellationProcessed(true);
+            payment.setRefundAmount(refund);
+            payment.setRefundFailureReason(null);
+
+            if (refund.signum() > 0) {
+                payment.setStatus(PaymentStatus.REFUND_PENDING);
+                payment.setRefundInitiatedAt(now);
+                payment.setRefundUpdatedAt(now);
+                callGateway = true;
+            } else {
+                // Zero refund: keep CAPTURED, but mark cancellation as processed.
+                payment.setRefundUpdatedAt(now);
+            }
+        }
+
+        return new CancellationContext(
+                booking.getBookingReference(),
+                total,
+                chargePercent,
+                charge,
+                refund,
+                payment == null ? null : payment.getId(),
+                payment == null ? null : payment.getRazorpayPaymentId(),
+                payment == null ? null : payment.getStatus(),
+                callGateway
+        );
+    }
+
     /*
      * Marks the payment REFUND_PENDING before calling Razorpay.
      * This prevents repeated verification from blindly creating
@@ -341,6 +528,12 @@ public class PaymentTransactionService {
                     payment.getStatus(),
                     false
             );
+        }
+
+        if (payment.isCancellationProcessed()) {
+            return new RefundContext(
+                    payment.getId(), payment.getRazorpayPaymentId(),
+                    payment.getRefundAmount(), payment.getStatus(), false);
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -608,6 +801,12 @@ public class PaymentTransactionService {
             payment.setStatus(PaymentStatus.CAPTURED);
         }
 
+        if (payment.isCancellationProcessed()) {
+            return new RefundContext(
+                    payment.getId(), payment.getRazorpayPaymentId(),
+                    payment.getRefundAmount(), payment.getStatus(), false);
+        }
+
         LocalDateTime now = LocalDateTime.now();
         boolean bookingCanBeConfirmed =
                 booking.getStatus() == BookingStatus.PENDING
@@ -767,6 +966,18 @@ public class PaymentTransactionService {
             String razorpayOrderId,
             boolean orderAlreadyCreated,
             boolean reconciliationRequired
+    ) {}
+
+    public record CancellationContext(
+            String bookingReference,
+            BigDecimal totalAmount,
+            BigDecimal cancellationChargePercentage,
+            BigDecimal cancellationChargeAmount,
+            BigDecimal refundAmount,
+            Long paymentId,
+            String razorpayPaymentId,
+            PaymentStatus paymentStatus,
+            boolean shouldCallGateway
     ) {}
 
     public record RefundContext(

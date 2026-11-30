@@ -106,14 +106,21 @@ public class RazorpayApiService {
             String tixoraPaymentId,
             String bookingReference
     ) {
+        return createRefund(paymentId, amountInPaise, tixoraPaymentId, bookingReference);
+    }
 
+    public RazorpayRefundResponse createRefund(
+            String paymentId,
+            long amountInPaise,
+            String tixoraPaymentId,
+            String bookingReference
+    ) {
         validateRequired(paymentId, "Razorpay payment ID");
         validateRequired(tixoraPaymentId, "Tixora payment ID");
         validateRequired(bookingReference, "Booking reference");
 
         if (amountInPaise <= 0) {
-            throw new IllegalArgumentException(
-                    "Refund amount must be positive");
+            throw new IllegalArgumentException("Refund amount must be positive");
         }
 
         Map<String, Object> requestBody = Map.of(

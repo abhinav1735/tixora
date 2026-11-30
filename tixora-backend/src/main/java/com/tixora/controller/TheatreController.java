@@ -15,7 +15,6 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/theatres")
-@CrossOrigin(origins = "*")
 public class TheatreController {
 
     private final TheatreService theatreService;

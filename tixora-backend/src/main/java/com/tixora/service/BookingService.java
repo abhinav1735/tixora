@@ -3,6 +3,7 @@ package com.tixora.service;
 import com.tixora.dto.BookingMapper;
 import com.tixora.dto.BookingRequest;
 import com.tixora.dto.BookingResponse;
+import com.tixora.dto.CancellationResponse;
 import com.tixora.dto.SeatAvailabilityResponse;
 import com.tixora.entity.Booking;
 import com.tixora.entity.BookingSeat;
@@ -27,6 +28,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
@@ -55,6 +57,8 @@ public class BookingService {
     private final PaymentRepository paymentRepository;
     private final UserRepository userRepository;
     private final PricingSettingsRepository pricingSettingsRepository;
+    private final PaymentTransactionService paymentTransactionService;
+    private final PaymentService paymentService;
 
     public BookingService(
             BookingRepository bookingRepository,
@@ -65,7 +69,9 @@ public class BookingService {
             BookingExpirationService bookingExpirationService,
             PaymentRepository paymentRepository,
             UserRepository userRepository,
-            PricingSettingsRepository pricingSettingsRepository
+            PricingSettingsRepository pricingSettingsRepository,
+            PaymentTransactionService paymentTransactionService,
+            PaymentService paymentService
     ) {
         this.bookingRepository = bookingRepository;
         this.bookingSeatRepository = bookingSeatRepository;
@@ -76,6 +82,8 @@ public class BookingService {
         this.paymentRepository = paymentRepository;
         this.userRepository = userRepository;
         this.pricingSettingsRepository = pricingSettingsRepository;
+        this.paymentTransactionService = paymentTransactionService;
+        this.paymentService = paymentService;
     }
 
     @Transactional
@@ -305,6 +313,69 @@ public class BookingService {
         return BookingMapper.toResponse(savedBooking, savedBookingSeats);
     }
 
+
+    /**
+     * Customer cancellation. Database state commits before any Razorpay call.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public CancellationResponse cancelMyBooking(String bookingReference) {
+        Authentication authentication =
+                SecurityContextHolder.getContext().getAuthentication();
+
+        if (authentication == null || !authentication.isAuthenticated()
+                || authentication.getName() == null
+                || authentication.getName().equals("anonymousUser")) {
+            throw new AccessDeniedException("Authentication is required.");
+        }
+
+        String email = authentication.getName().trim().toLowerCase(Locale.ROOT);
+        User customer = userRepository.findByEmail(email)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Authenticated customer account was not found."));
+        if (!customer.isEnabled()) {
+            throw new AccessDeniedException("Your account is disabled.");
+        }
+
+        PaymentTransactionService.CancellationContext context =
+                paymentTransactionService.prepareCustomerCancellation(
+                        bookingReference, email);
+
+        if (context.shouldCallGateway()) {
+            paymentService.processCancellationRefund(context);
+        }
+
+        var latestPayment = context.paymentId() == null
+                ? null : paymentRepository.findById(context.paymentId()).orElse(null);
+
+        String message;
+        if (context.refundAmount().signum() == 0) {
+            message = "Booking cancelled. No refund is due under the cancellation policy.";
+        } else if (latestPayment != null
+                && latestPayment.getStatus() == com.tixora.entity.PaymentStatus.REFUNDED) {
+            message = "Booking cancelled and refund processed.";
+        } else if (latestPayment != null
+                && latestPayment.getStatus() == com.tixora.entity.PaymentStatus.REFUND_PENDING) {
+            message = "Booking cancelled. Refund is being processed.";
+        } else if (latestPayment == null
+                || latestPayment.getStatus() != com.tixora.entity.PaymentStatus.CAPTURED) {
+            message = "Booking cancelled. No captured payment was found; any late capture will be handled by the existing refund flow.";
+        } else {
+            message = "Booking cancelled. Refund status requires reconciliation.";
+        }
+
+        return new CancellationResponse(
+                context.bookingReference(),
+                BookingStatus.CANCELLED,
+                context.totalAmount(),
+                context.cancellationChargePercentage(),
+                context.cancellationChargeAmount(),
+                context.refundAmount(),
+                latestPayment == null ? context.paymentStatus() : latestPayment.getStatus(),
+                LocalDateTime.now(),
+                message
+        );
+    }
+
     private BigDecimal percentageOf(BigDecimal amount, BigDecimal percentage) {
         return money(
                 amount.multiply(percentage)
@@ -339,6 +410,62 @@ public class BookingService {
         }
 
         return show;
+    }
+
+    /**
+     * Returns booking history for the currently authenticated customer only.
+     * Customer identity is taken from the JWT authentication, never from request data.
+     */
+    @Transactional
+    public List<BookingResponse> getMyBookings() {
+        Authentication authentication =
+                SecurityContextHolder.getContext().getAuthentication();
+
+        if (authentication == null
+                || !authentication.isAuthenticated()
+                || authentication.getName() == null
+                || authentication.getName().equals("anonymousUser")) {
+            throw new AccessDeniedException("Authentication is required.");
+        }
+
+        String authenticatedEmail = authentication.getName()
+                .trim()
+                .toLowerCase(Locale.ROOT);
+
+        User customer = userRepository.findByEmail(authenticatedEmail)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Authenticated customer account was not found."
+                ));
+
+        if (!customer.isEnabled()) {
+            throw new AccessDeniedException("Your account is disabled.");
+        }
+
+        // Keep pending booking/payment states current before showing history.
+        bookingExpirationService.expirePendingBookings();
+
+        List<Booking> bookings =
+                bookingRepository.findByCustomer_IdOrderByCreatedAtDesc(customer.getId());
+
+        return bookings.stream()
+                .map(booking -> {
+                    List<BookingSeat> bookingSeats =
+                            bookingSeatRepository.findByBookingId(booking.getId());
+
+                    var latestPayment = paymentRepository
+                            .findFirstByBookingIdOrderByCreatedAtDesc(booking.getId());
+
+                    var paymentStatus = latestPayment
+                            .map(payment -> payment.getStatus())
+                            .orElse(null);
+
+                    return BookingMapper.toResponse(
+                            booking,
+                            bookingSeats,
+                            paymentStatus
+                    );
+                })
+                .toList();
     }
 
     @Transactional(readOnly = true)

@@ -15,7 +15,6 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/screens")
-@CrossOrigin(origins = "*")
 public class ScreenController {
 
     private final ScreenService screenService;

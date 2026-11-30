@@ -3,6 +3,7 @@ package com.tixora.controller;
 
 import com.tixora.dto.BookingRequest;
 import com.tixora.dto.BookingResponse;
+import com.tixora.dto.CancellationResponse;
 import com.tixora.dto.SeatAvailabilityResponse;
 import com.tixora.service.BookingService;
 
@@ -16,7 +17,6 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/bookings")
-@CrossOrigin(origins = "*")
 public class BookingController {
 
     private final BookingService bookingService;
@@ -45,6 +45,19 @@ public class BookingController {
         return ResponseEntity
                 .status(HttpStatus.CREATED)
                 .body(response);
+    }
+
+    // Get booking history for the authenticated customer
+    @GetMapping("/my")
+    public ResponseEntity<List<BookingResponse>> getMyBookings() {
+        return ResponseEntity.ok(bookingService.getMyBookings());
+    }
+
+    // Cancel a booking owned by the authenticated customer.
+    @PostMapping("/{bookingReference}/cancel")
+    public ResponseEntity<CancellationResponse> cancelMyBooking(
+            @PathVariable String bookingReference) {
+        return ResponseEntity.ok(bookingService.cancelMyBooking(bookingReference));
     }
 
     // Get complete booking details using booking reference

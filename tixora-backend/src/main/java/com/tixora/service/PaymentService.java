@@ -57,12 +57,14 @@ public class PaymentService {
     // =========================================================
 
     public CreatePaymentResponse createPaymentOrder(
-            String bookingReference
+            String bookingReference,
+            String authenticatedCustomerEmail
     ) {
 
         PaymentTransactionService.PaymentOrderContext context =
                 paymentTransactionService.prepareOrderCreation(
-                        bookingReference
+                        bookingReference,
+                        authenticatedCustomerEmail
                 );
 
         if (context.orderAlreadyCreated()) {
@@ -301,7 +303,8 @@ public class PaymentService {
     // =========================================================
 
     public VerifyPaymentResponse verifyPayment(
-            VerifyPaymentRequest request
+            VerifyPaymentRequest request,
+            String authenticatedCustomerEmail
     ) {
 
         var initialPayment = paymentRepository
@@ -315,6 +318,12 @@ public class PaymentService {
 
         String bookingReference =
                 initialPayment.getBooking().getBookingReference();
+
+        // Reject cross-customer payment access before contacting Razorpay.
+        paymentTransactionService.assertBookingOwnership(
+                bookingReference,
+                authenticatedCustomerEmail
+        );
 
         boolean signatureValid =
                 razorpaySignatureService.verifySignature(
@@ -460,6 +469,44 @@ public class PaymentService {
         }
     }
 
+
+    /**
+     * Submit the already-persisted cancellation refund amount.
+     * Called only after the cancellation transaction has committed.
+     */
+    public void processCancellationRefund(
+            PaymentTransactionService.CancellationContext context
+    ) {
+        if (context == null || !context.shouldCallGateway()
+                || context.paymentId() == null
+                || context.razorpayPaymentId() == null
+                || context.refundAmount() == null
+                || context.refundAmount().signum() <= 0) {
+            return;
+        }
+
+        try {
+            RazorpayRefundResponse refundResponse =
+                    razorpayApiService.createRefund(
+                            context.razorpayPaymentId(),
+                            toPaise(context.refundAmount()),
+                            context.paymentId().toString(),
+                            context.bookingReference()
+                    );
+
+            paymentTransactionService.completeRefund(
+                    context.paymentId(), refundResponse);
+
+        } catch (RuntimeException exception) {
+            // Keep REFUND_PENDING. The existing reconciliation scheduler will inspect Razorpay.
+            log.error(
+                    "Cancellation refund submission failed. Payment ID: {}. Refund remains pending.",
+                    context.paymentId(),
+                    exception
+            );
+        }
+    }
+
     // =========================================================
     // RECONCILE PENDING REFUND
     // =========================================================
@@ -599,14 +646,16 @@ public class PaymentService {
     // HANDLE FAILED PAYMENT
     // =========================================================
 
+    /**
+     * Customer-initiated failure handling. Ownership is checked before
+     * any gateway lookup or payment state transition.
+     */
     public VerifyPaymentResponse handleFailedPayment(
-            FailedPaymentRequest request
+            FailedPaymentRequest request,
+            String authenticatedCustomerEmail
     ) {
-
         var payment = paymentRepository
-                .findWithBookingByRazorpayOrderId(
-                        request.razorpayOrderId()
-                )
+                .findWithBookingByRazorpayOrderId(request.razorpayOrderId())
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND,
                         "Payment order not found"
@@ -615,6 +664,39 @@ public class PaymentService {
         String bookingReference =
                 payment.getBooking().getBookingReference();
 
+        paymentTransactionService.assertBookingOwnership(
+                bookingReference,
+                authenticatedCustomerEmail
+        );
+
+        return processFailedPayment(request, bookingReference);
+    }
+
+    /**
+     * Razorpay webhook entry point. The webhook controller/service validates
+     * the webhook signature before invoking this method, so customer JWT
+     * ownership must not be required here.
+     */
+    public VerifyPaymentResponse handleFailedPayment(
+            FailedPaymentRequest request
+    ) {
+        var payment = paymentRepository
+                .findWithBookingByRazorpayOrderId(request.razorpayOrderId())
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Payment order not found"
+                ));
+
+        String bookingReference =
+                payment.getBooking().getBookingReference();
+
+        return processFailedPayment(request, bookingReference);
+    }
+
+    private VerifyPaymentResponse processFailedPayment(
+            FailedPaymentRequest request,
+            String bookingReference
+    ) {
         RazorpayPaymentResponse gatewayPayment =
                 razorpayApiService.fetchPayment(
                         request.razorpayPaymentId()

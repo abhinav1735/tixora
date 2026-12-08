@@ -3,6 +3,8 @@ package com.tixora.service;
 
 import com.tixora.entity.Movie;
 import com.tixora.repository.MovieRepository;
+import com.tixora.repository.ShowRepository;
+import com.tixora.entity.Show;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.tixora.exception.DuplicateMovieException;
@@ -16,53 +18,53 @@ import java.util.List;
 public class MovieService {
 
     private final MovieRepository movieRepository;
+    private final ShowRepository showRepository;
 
-    public MovieService(MovieRepository movieRepository) {
+    public MovieService(MovieRepository movieRepository, ShowRepository showRepository) {
         this.movieRepository = movieRepository;
+        this.showRepository = showRepository;
     }
 
     public List<Movie> getAllMovies() {
-        return movieRepository.findAll();
+        return movieRepository.findByActiveTrue();
     }
 
     public Movie getMovieById(Long id) {
-        return movieRepository.findById(id)
-                .orElse(null);
+        return movieRepository.findByIdAndActiveTrue(id).orElse(null);
     }
 
 
 
     @Transactional
     public Movie createMovie(MovieRequest request) {
+        String title = request.getTitle().trim();
+        String genre = request.getGenre().trim();
+        String language = request.getLanguage().trim();
+        Integer duration = request.getDurationMinutes();
 
-        boolean duplicateExists =
-                movieRepository
-                        .existsByTitleIgnoreCaseAndGenreIgnoreCaseAndLanguageIgnoreCaseAndDurationMinutes(
-                                request.getTitle().trim(),
-                                request.getGenre().trim(),
-                                request.getLanguage().trim(),
-                                request.getDurationMinutes()
-                        );
-
-        if (duplicateExists) {
-            throw new DuplicateMovieException(
-                    "A movie with the same title, genre, language, and duration already exists."
-            );
+        Movie existing = movieRepository
+                .findByTitleIgnoreCaseAndGenreIgnoreCaseAndLanguageIgnoreCaseAndDurationMinutes(
+                        title, genre, language, duration)
+                .orElse(null);
+        if (existing != null) {
+            if (existing.isActive()) {
+                throw new DuplicateMovieException(
+                        "A movie with the same title, genre, language, and duration already exists.");
+            }
+            existing.setActive(true);
+            existing.setRating(request.getRating());
+            return movieRepository.save(existing);
         }
 
         Movie movie = new Movie();
-        movie.setTitle(request.getTitle().trim());
-        movie.setGenre(request.getGenre().trim());
-        movie.setLanguage(request.getLanguage().trim());
-        movie.setDurationMinutes(request.getDurationMinutes());
+        movie.setTitle(title);
+        movie.setGenre(genre);
+        movie.setLanguage(language);
+        movie.setDurationMinutes(duration);
         movie.setRating(request.getRating());
-
+        movie.setActive(true);
         return movieRepository.save(movie);
     }
-
-
-
-
 
     @Transactional
     public Movie updateMovie(Long id, MovieRequest request) {
@@ -108,11 +110,15 @@ public class MovieService {
 
     @Transactional
     public boolean deleteMovie(Long id) {
-        if (!movieRepository.existsById(id)) {
-            return false;
-        }
+        Movie movie = movieRepository.findById(id).orElse(null);
+        if (movie == null || !movie.isActive()) return false;
 
-        movieRepository.deleteById(id);
+        movie.setActive(false);
+        movieRepository.save(movie);
+
+        List<Show> relatedShows = showRepository.findByMovieIdOrderByStartAtAsc(id);
+        relatedShows.forEach(show -> show.setActive(false));
+        showRepository.saveAll(relatedShows);
         return true;
     }
 }

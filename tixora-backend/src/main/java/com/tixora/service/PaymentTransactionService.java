@@ -353,7 +353,7 @@ public class PaymentTransactionService {
 
     /**
      * Cancels a customer's booking and prepares its cancellation refund.
-     * Lock order is payment -> booking, matching captured-webhook processing.
+     * Uses the global database lock order: booking -> payment.
      * The caller submits any gateway refund only after this transaction commits.
      */
     @Transactional
@@ -371,19 +371,19 @@ public class PaymentTransactionService {
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Booking not found"));
 
-        // Lock the latest payment first, if one exists, to match webhook lock ordering.
+        // Global lock order: Booking -> Payment.
+        Booking booking = bookingRepository
+                .findByBookingReferenceForUpdate(bookingReference.trim())
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Booking not found"));
+
         Payment latest = paymentRepository
-                .findFirstByBookingIdOrderByCreatedAtDesc(initial.getId())
+                .findFirstByBookingIdOrderByCreatedAtDesc(booking.getId())
                 .orElse(null);
         Payment payment = latest == null ? null
                 : paymentRepository.findByIdForUpdate(latest.getId())
                     .orElseThrow(() -> new ResponseStatusException(
                             HttpStatus.CONFLICT, "Payment changed during cancellation"));
-
-        Booking booking = bookingRepository
-                .findByBookingReferenceForUpdate(bookingReference.trim())
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "Booking not found"));
 
         if (booking.getCustomer() == null
                 || !booking.getCustomer().getEmail().equalsIgnoreCase(
@@ -762,16 +762,24 @@ public class PaymentTransactionService {
             Long gatewayAmount,
             String gatewayCurrency
     ) {
+        // Resolve the immutable booking association without locking the payment.
+        // Every multi-row payment flow locks Booking first, then Payment.
+        Payment paymentReference = paymentRepository
+                .findWithBookingByRazorpayOrderId(orderId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Payment order not found"));
+
+        String bookingReference = paymentReference.getBooking().getBookingReference();
+
+        Booking booking = bookingRepository
+                .findByBookingReferenceForUpdate(bookingReference)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Booking not found"));
+
         Payment payment = paymentRepository
                 .findByRazorpayOrderIdForUpdate(orderId)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Payment order not found"));
-
-        Booking booking = bookingRepository
-                .findByBookingReferenceForUpdate(
-                        payment.getBooking().getBookingReference())
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "Booking not found"));
 
         if (!payment.getBooking().getId().equals(booking.getId())) {
             throw new ResponseStatusException(

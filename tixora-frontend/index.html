@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#090b12"><title>Tixora — Movies, your way</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/css/styles.css">
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+</head>
+<body>
+<header class="topbar"><a class="brand" href="#"><span class="brand-mark">T</span>tixora<span class="brand-dot">.</span></a>
+  <nav class="main-nav"><a href="#movies">Movies</a><a href="#how">How it works</a><button class="nav-link" id="myBookingsBtn">My bookings</button></nav>
+  <div class="nav-actions"><label class="city-select">⌖ <select id="citySelect" aria-label="Choose city"><option value="">All cities</option></select></label><button class="btn btn-ghost" id="loginBtn">Sign in</button><button class="avatar hidden" id="accountBtn">AK</button><button class="menu-toggle" id="menuToggle">☰</button></div>
+</header>
+<main>
+  <section class="hero"><div class="hero-copy"><div class="eyebrow"><span class="live-dot"></span> YOUR NEXT BIG SCREEN MOMENT</div><h1>Stories worth<br><em>stepping out for.</em></h1><p>Find the latest movies, choose your seats, and make tonight a movie night.</p><div class="hero-actions"><a class="btn btn-primary" href="#movies">Explore movies <span>↗</span></a><span class="hero-note">Simple booking. Great experiences.</span></div></div><div class="hero-art"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><div class="ticket-art"><span>ADMIT ONE</span><strong>YOUR<br>NEXT<br>FAVOURITE</strong><small>TIXORA CINEMA CLUB</small><div class="ticket-code">✦ ✦ ✦</div></div><div class="floating-chip chip-top">✦ &nbsp; Pick your seat</div><div class="floating-chip chip-bottom">◉ &nbsp; Instant confirmation</div></div></section>
+  <section class="content-section" id="movies"><div class="section-heading"><div><div class="eyebrow">NOW SHOWING</div><h2>Find your <em>film.</em></h2></div><div class="movie-tools"><label class="search-box">⌕ <input id="movieSearch" placeholder="Search movies..."></label><select id="genreFilter" class="filter-select"><option value="">All genres</option></select></div></div><div id="movieGrid" class="movie-grid"><div class="loading">Loading movies…</div></div></section>
+  <section class="how-section" id="how"><div class="eyebrow">MADE FOR MOVIE LOVERS</div><h2>Your night out, <em>sorted.</em></h2><div class="steps"><article><span>01</span><div class="step-icon">▣</div><h3>Pick a movie</h3><p>Explore what's playing and find a show that fits your plans.</p></article><article><span>02</span><div class="step-icon">▦</div><h3>Choose your seats</h3><p>See live seat availability and pick your favourite spot.</p></article><article><span>03</span><div class="step-icon">↗</div><h3>Book securely</h3><p>Pay securely with Razorpay and keep your booking details handy.</p></article></div></section>
+</main>
+<footer><a class="brand" href="#"><span class="brand-mark">T</span>tixora<span class="brand-dot">.</span></a><span>Made for the love of cinema.</span><span>© <span id="year"></span> Tixora</span></footer>
+<div id="modalRoot"></div><div id="toastRoot" class="toast-root"></div>
+<script src="assets/js/config.js"></script><script src="assets/js/api.js"></script><script src="assets/js/app.js"></script>
+</body></html>

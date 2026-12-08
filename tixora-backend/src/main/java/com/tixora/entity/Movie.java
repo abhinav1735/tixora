@@ -57,6 +57,10 @@ public class Movie {
     @DecimalMax(value = "10.0", message = "Rating cannot exceed 10")
     private Double rating;
 
+    // Soft-delete flag: archived movies remain available for historical bookings.
+    @Column(nullable = false)
+    private boolean active = true;
+
     public Long getId() {
         return id;
     }
@@ -103,5 +107,13 @@ public class Movie {
 
     public void setRating(Double rating) {
         this.rating = rating;
+    }
+
+    public boolean isActive() {
+        return active;
+    }
+
+    public void setActive(boolean active) {
+        this.active = active;
     }
 }

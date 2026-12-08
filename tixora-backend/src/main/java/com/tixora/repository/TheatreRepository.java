@@ -12,4 +12,5 @@ public interface TheatreRepository extends JpaRepository<Theatre, Long> {
     Optional<Theatre> findByIdAndActiveTrue(Long id);
 
     boolean existsByNameIgnoreCaseAndCityIgnoreCase(String name, String city);
+    Optional<Theatre> findByNameIgnoreCaseAndCityIgnoreCase(String name, String city);
 }

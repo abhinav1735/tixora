@@ -4,6 +4,10 @@ import com.tixora.dto.TheatreRequest;
 import com.tixora.entity.Theatre;
 import com.tixora.exception.DuplicateTheatreException;
 import com.tixora.repository.TheatreRepository;
+import com.tixora.repository.ScreenRepository;
+import com.tixora.repository.ShowRepository;
+import com.tixora.entity.Screen;
+import com.tixora.entity.Show;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
@@ -12,9 +16,14 @@ import java.util.List;
 @Transactional(readOnly = true)
 public class TheatreService {
     private final TheatreRepository theatreRepository;
+    private final ScreenRepository screenRepository;
+    private final ShowRepository showRepository;
 
-    public TheatreService(TheatreRepository theatreRepository) {
+    public TheatreService(TheatreRepository theatreRepository,
+            ScreenRepository screenRepository, ShowRepository showRepository) {
         this.theatreRepository = theatreRepository;
+        this.screenRepository = screenRepository;
+        this.showRepository = showRepository;
     }
 
     // Customer-facing reads expose active theatres only.
@@ -39,9 +48,16 @@ public class TheatreService {
         String city = request.getCity().trim();
         String address = request.getAddress().trim();
 
-        if (theatreRepository.existsByNameIgnoreCaseAndCityIgnoreCase(name, city)) {
-            throw new DuplicateTheatreException(
-                    "A theatre with the same name in this city already exists.");
+        Theatre existing = theatreRepository.findByNameIgnoreCaseAndCityIgnoreCase(name, city)
+                .orElse(null);
+        if (existing != null) {
+            if (existing.isActive()) {
+                throw new DuplicateTheatreException(
+                        "A theatre with the same name in this city already exists.");
+            }
+            existing.setAddress(address);
+            existing.setActive(true);
+            return theatreRepository.save(existing);
         }
 
         Theatre theatre = new Theatre();
@@ -81,7 +97,16 @@ public class TheatreService {
     public boolean deleteTheatre(Long id) {
         Theatre theatre = theatreRepository.findById(id).orElse(null);
         if (theatre == null) return false;
-        theatreRepository.delete(theatre);
+        theatre.setActive(false);
+        theatreRepository.save(theatre);
+
+        // Archive dependent screens and shows so no future booking can use this venue.
+        List<Screen> screens = screenRepository.findByTheatreId(theatre.getId());
+        for (Screen screen : screens) {
+            List<Show> shows = showRepository.findByScreenIdOrderByStartAtAsc(screen.getId());
+            shows.forEach(show -> show.setActive(false));
+            showRepository.saveAll(shows);
+        }
         return true;
     }
 }

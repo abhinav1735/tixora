@@ -3,6 +3,7 @@ package com.tixora.repository;
 import com.tixora.entity.Show;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -30,8 +31,11 @@ public interface ShowRepository extends JpaRepository<Show, Long> {
 
     List<Show> findByActiveTrueAndEndAtLessThanEqual(LocalDateTime now);
 
-    // Used by the admin dashboard statistics API.
     long countByActiveTrue();
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Show s SET s.active = false WHERE s.screen.id = :screenId AND s.active = true")
+    int deactivateActiveShowsByScreenId(@Param("screenId") Long screenId);
 
     @Query("""
         SELECT COUNT(s) > 0
